@@ -3,10 +3,24 @@ import { Response } from 'express';
 import { General, innerTextLite } from "../tools/General";
 import { MyStore } from "./firestore";
 import { MyUtilities } from 'ejfdelgado-common-ts';
-import { NoAutorizadoException } from "../errors";
+import { MalaPeticionException, NoAutorizadoException } from "../errors";
 import { checkRoleInternal, checkRoleSimple } from "../middleware/firebase-role.middleware";
 
 export class FirestoreWeb {
+    // The chapters are in book_collection/<id>/book. Only the owners of a book can add them.
+    private static async checkParentOwner(req: AuthenticatedRequest, collection: string) {
+        // Firestore ignores the empty parts, like the one after a slash at the end
+        const [parent, parentId, child] = collection.split("/").filter(el => el.length > 0);
+        if (parent !== "book_collection" || child !== "book") {
+            return;
+        }
+        const book = await MyStore.readById(parent, parentId);
+        const owners = book?.owners instanceof Array ? book.owners : [book?.author];
+        if (!req.user?.uid || owners.indexOf(req.user.uid) < 0) {
+            throw new NoAutorizadoException("Not owner");
+        }
+    }
+
     static async createUpdate(req: AuthenticatedRequest, res: Response) {
         const response: ApiResponse = {
             success: true,
@@ -33,6 +47,10 @@ export class FirestoreWeb {
         }
 
         let id: string | undefined = data.id;
+        if (id?.includes("/")) {
+            // It would write in a subcollection without its checks
+            throw new MalaPeticionException("Invalid id");
+        }
         let dbResponse: any = null;
 
         function autoCreation() {
@@ -89,6 +107,7 @@ export class FirestoreWeb {
                 if (["knowledge"].indexOf(collection) >= 0) {
                     await checkRoleSimple(collection, req, [`${collection}_create`]);
                 }
+                await FirestoreWeb.checkParentOwner(req, collection);
                 autoCreation();
             } else {
                 // Exists before, read parameters to compute searchable
@@ -111,6 +130,7 @@ export class FirestoreWeb {
             if (["knowledge"].indexOf(collection) >= 0) {
                 await checkRoleSimple(collection, req, [`${collection}_create`]);
             }
+            await FirestoreWeb.checkParentOwner(req, collection);
             autoCreation();
             data.search = computeSearchable(actualSearchables);
             dbResponse = await MyStore.create(collection, data);
